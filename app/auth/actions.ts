@@ -3,11 +3,15 @@ import {redirect} from 'next/navigation';
 import {createSupabaseServerClient} from '../../src/auth/supabase-server';
 import {siteUrl} from '../../src/auth/site-url';
 function safeNext(v:FormDataEntryValue|null){const p=typeof v==='string'?v:'';return p.startsWith('/')&&!p.startsWith('//')&&!p.includes('\\')&&!/[\u0000-\u001f]/.test(p)?p:'/workspace';}
+// supabase-js wraps network failures (DNS, refused connections) as AuthRetryableFetchError with status 0.
+function isBackendUnreachable(error:unknown):boolean{const e=error as {name?:string;status?:number};return e?.name==='AuthRetryableFetchError'||e?.status===0;}
+const UNREACHABLE='The sign-in service is unreachable right now. This is a server-side outage (the Supabase backend may be paused, deleted or misconfigured) - not a problem with your email or password. Please try again later.';
 export async function signIn(form:FormData){
  const email=String(form.get('email')??'').trim().toLowerCase(),password=String(form.get('password')??'');
  if(!email||!password)redirect('/login?error=Enter%20email%20and%20password');
  const supabase=await createSupabaseServerClient();const {error}=await supabase.auth.signInWithPassword({email,password});
  if(error){
+  if(isBackendUnreachable(error))redirect('/login?error='+encodeURIComponent(UNREACHABLE)+'&email='+encodeURIComponent(email));
   if(error.code==='email_not_confirmed')redirect('/login?error='+encodeURIComponent('Your email is not verified yet. Open the verification link we sent, or resend it below.')+'&email='+encodeURIComponent(email));
   redirect('/login?error='+encodeURIComponent('Wrong email or password.')+'&email='+encodeURIComponent(email));
  }
@@ -24,6 +28,7 @@ export async function signUp(form:FormData){
  const supabase=await createSupabaseServerClient();
  const {data,error}=await supabase.auth.signUp({email,password,options:{data:{display_name:displayName},emailRedirectTo:`${await siteUrl()}/auth/callback`}});
  if(error){
+  if(isBackendUnreachable(error))fail(UNREACHABLE);
   console.error('signUp failed',error.code,error.status,error.message);
   const message=error.message.toLowerCase();
   if(error.code==='user_already_exists'||message.includes('already registered'))fail('An account with this email already exists. Sign in instead.');
@@ -41,6 +46,7 @@ export async function resendVerification(form:FormData){
  const supabase=await createSupabaseServerClient();
  const {error}=await supabase.auth.resend({type:'signup',email,options:{emailRedirectTo:`${await siteUrl()}/auth/callback`}});
  if(error){
+  if(isBackendUnreachable(error))redirect('/login?error='+encodeURIComponent(UNREACHABLE)+'&email='+encodeURIComponent(email));
   console.error('resend failed',error.code,error.status,error.message);
   const limited=error.code==='over_email_send_rate_limit'||error.status===429;
   redirect('/login?error='+encodeURIComponent(limited?'Too many emails were sent recently. Wait a while and try again.':'We could not send the verification email. Please try again later.')+'&email='+encodeURIComponent(email));
